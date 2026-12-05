@@ -16,7 +16,9 @@ final class KvProtocol {
     static final String NOT_FOUND = "NOT_FOUND";
     static final String PONG = "PONG";
     static final String BAD_COMMAND = "ERR bad_command";
-    static final String UNAVAILABLE = "ERR unavailable";
+    static final String BACKEND_UNAVAILABLE = "ERR backend_unavailable";
+    static final String READ_UNAVAILABLE = "ERR read_unavailable";
+    static final String WRITE_UNAVAILABLE = "ERR write_unavailable";
     static final Command PING = new Command(Operation.PING, null, null, "PING");
 
     private KvProtocol() {
@@ -42,7 +44,8 @@ final class KvProtocol {
     }
 
     private static Command parse(String line) {
-        String[] fields = line.split(" ", 3);
+        String commandLine = line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+        String[] fields = commandLine.split(" ", 3);
         Operation operation = switch (fields[0]) {
             case "SET" -> Operation.SET;
             case "GET" -> Operation.GET;

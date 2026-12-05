@@ -1,6 +1,5 @@
 import java.io.IOException;
 import java.net.ServerSocket;
-import java.net.Socket;
 import java.util.Arrays;
 
 public final class ProxyServer {
@@ -24,30 +23,13 @@ public final class ProxyServer {
         try (ServerSocket listener = TcpServer.listen(ports[0])) {
             if (ports.length == 2) {
                 System.out.println("TCP proxy listening on " + TcpServer.HOST + ":" + ports[0]);
-                TcpServer.serve(listener, client -> relay(client, ports[1]));
+                TcpServer.serve(listener, client -> TcpRelay.serve(client, ports[1]));
             } else {
                 try (BackendPool backends = new BackendPool(Arrays.copyOfRange(ports, 1, ports.length))) {
                     System.out.println("Multi-store proxy listening on " + TcpServer.HOST + ":" + ports[0]);
                     TcpServer.serve(listener, client -> KvProtocol.serve(client, backends::execute));
                 }
             }
-        }
-    }
-
-    private static void relay(Socket client, int backendPort) throws IOException {
-        try (Socket backend = TcpServer.connect(backendPort)) {
-            new Thread(() -> forwardClientBytes(client, backend)).start();
-            backend.getInputStream().transferTo(client.getOutputStream());
-        }
-    }
-
-    private static void forwardClientBytes(Socket client, Socket backend) {
-        try {
-            client.getInputStream().transferTo(backend.getOutputStream());
-            // The backend can still send replies after the client finishes sending.
-            backend.shutdownOutput();
-        } catch (IOException failure) {
-            TcpServer.closeQuietly(backend);
         }
     }
 }

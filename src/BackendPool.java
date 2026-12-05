@@ -1,16 +1,24 @@
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 final class BackendPool implements AutoCloseable {
+    private static final int MIN_WRITE_BACKENDS = 2;
     private static final int REQUEST_TIMEOUT_MS = 1_000;
     private static final int HEALTH_CHECK_INTERVAL_MS = 1_000;
 
     private final Backend[] backends;
+    private final ExecutorService backendWorkers;
     // One thread can run the health check while the other enforces its socket deadline.
     private final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(2);
     private int nextRead;
@@ -18,6 +26,7 @@ final class BackendPool implements AutoCloseable {
     BackendPool(int[] ports) {
         scheduler.setRemoveOnCancelPolicy(true);
         backends = new Backend[ports.length];
+        backendWorkers = Executors.newFixedThreadPool(ports.length);
         for (int index = 0; index < ports.length; index++) {
             int port = ports[index];
             try {
@@ -40,14 +49,27 @@ final class BackendPool implements AutoCloseable {
     }
 
     private String writeToBackends(KvProtocol.Command command) {
-        String result = KvProtocol.UNAVAILABLE;
+        // Refresh health before sending a mutation, including between timer checks.
+        if (broadcast(KvProtocol.PING).size() < MIN_WRITE_BACKENDS) {
+            return KvProtocol.WRITE_UNAVAILABLE;
+        }
+        List<String> replies = broadcast(command);
+        if (replies.size() < MIN_WRITE_BACKENDS) {
+            return KvProtocol.WRITE_UNAVAILABLE;
+        }
+        return replies.contains(KvProtocol.OK) ? KvProtocol.OK : KvProtocol.NOT_FOUND;
+    }
+
+    private List<String> broadcast(KvProtocol.Command command) {
+        List<CompletableFuture<String>> requests = new ArrayList<>(backends.length);
         for (int index = 0; index < backends.length; index++) {
-            String reply = request(index, command);
-            if (reply != null && !KvProtocol.OK.equals(result)) {
-                result = reply;
+            if (backends[index] != null) {
+                int backendIndex = index;
+                requests.add(CompletableFuture.supplyAsync(
+                        () -> request(backendIndex, command), backendWorkers));
             }
         }
-        return result;
+        return requests.stream().map(CompletableFuture::join).filter(Objects::nonNull).toList();
     }
 
     private String readFromBackend(KvProtocol.Command command) {
@@ -61,13 +83,11 @@ final class BackendPool implements AutoCloseable {
                 return reply;
             }
         }
-        return KvProtocol.UNAVAILABLE;
+        return KvProtocol.READ_UNAVAILABLE;
     }
 
     private synchronized void checkHealth() {
-        for (int index = 0; index < backends.length; index++) {
-            request(index, KvProtocol.PING);
-        }
+        broadcast(KvProtocol.PING);
     }
 
     private String request(int index, KvProtocol.Command command) {
@@ -114,6 +134,7 @@ final class BackendPool implements AutoCloseable {
 
     @Override
     public synchronized void close() {
+        backendWorkers.shutdownNow();
         scheduler.shutdownNow();
         for (Backend backend : backends) {
             if (backend != null) {
