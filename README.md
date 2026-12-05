@@ -72,7 +72,7 @@ java -cp out ProxyServer 7000 7101 7102 7103
 
 The proxy checks stores with `PING` on a timer and before each write. With at least two reachable stores, it sends the write to all of them concurrently and waits for every attempt. The write needs at least two confirmations. A store that drops out during a write may already have applied it. Reads rotate across the available stores and work with one reachable store.
 
-All processes listen on `127.0.0.1`. Data lives in memory, and a stopped backend stays out of the proxy's rotation for that run. Start all four processes fresh when you want to repeat the demo.
+All processes listen on `127.0.0.1`. Data lives in memory. With this command, a stopped backend stays out of the proxy's rotation until a new run.
 
 ## Test with Telnet
 
@@ -87,3 +87,51 @@ All processes listen on `127.0.0.1`. Data lives in memory, and a stopped backend
 | Also stop port 7103 | `SET cart:9 4xbook` | `ERR write_unavailable` |
 | Only port 7101 | `GET cart:9` | `VALUE 3xbook` |
 | Stop port 7101 | `GET cart:9` | `ERR read_unavailable` |
+
+## Recover a restarted store
+
+Start the same three stores, then use the recovery mode for the proxy.
+
+```sh
+java -cp out ProxyServer --recover 7000 7101 7102 7103
+```
+
+1. Open `telnet 127.0.0.1 7000` and send `SET notebook first draft`.
+2. Stop the store on `7103`. Send `SET notebook second draft` through the proxy. Expect `OK`.
+3. Restart the store with `java -cp out KvServer 7103`. Wait for the proxy to log which store supplied the snapshot and its checksum.
+4. Open `telnet 127.0.0.1 7103` and send `GET notebook`. Expect `VALUE second draft`. Run `INFO` on both the recovered store and the donor to compare the last field, the checksum.
+
+The proxy keeps the returning store out of rotation until the copy passes verification. Proxy commands wait during the copy, so writes cannot race with snapshot installation. The recovery mode needs a surviving store that the running proxy already knows about. A full cluster restart clears the data.
+
+Direct store commands include `INFO` (start time in epoch milliseconds, uptime in milliseconds, key count, and checksum), `DUMP` (checksum and a Base64 snapshot), and `SYNC <donor-port>` (used by the proxy). The proxy chooses the earliest start time, breaking ties by port. Age is a simple heuristic for these local demos. Key count might help identify a full store after an incomplete load, though legitimate deletions can make a current store smaller.
+
+## Compare and repair reads
+
+Use `--majority` to enable majority reads and recovery together.
+
+```sh
+java -cp out ProxyServer --majority 7000 7101 7102 7103
+```
+
+1. Through `telnet 127.0.0.1 7000`, send `SET user:42 alice`.
+2. Open `telnet 127.0.0.1 7103` and send `CORRUPT user:42 al?ce`. This deliberate fault affects only the store you connected to.
+3. Send `GET user:42` to the proxy. Expect `VALUE alice` and a read-repair message in the proxy terminal.
+4. Send `GET user:42` directly to `7103`. Expect `VALUE alice`.
+
+Majority mode requires two matching replies, including two `NOT_FOUND` replies for a missing key. Fewer than two matching replies produce `ERR no_majority`, and zero replies produce `ERR read_unavailable`. A majority read can send three backend requests, plus a repair if a store disagrees. Voting uses the returned values alone, so a newer unconfirmed write can be outvoted.
+
+## Run the chaos demo
+
+On macOS or Linux with Python 3.9+ and JDK 17+, run `python3 scripts/chaos.py` from the project directory. It starts its own cluster on temporary localhost ports and spends about a minute restarting, pausing, and corrupting one store at a time. Each round checks that the expected value survives and that the stores agree afterward. Use `--seconds 5 --seed 42` for a shorter, reproducible run.
+
+Excerpt from a local run.
+
+```text
+PASS delay on port 52481
+PASS restart on port 52483
+PASS corrupt on port 52482
+```
+
+## What I’d try next
+
+I’d give each key a version and record which writes reached a majority. That would help a read distinguish an older copy from a newer write that only one store saw. I’d also stream larger snapshots and replay writes queued during the transfer so clients can keep writing while a store catches up.

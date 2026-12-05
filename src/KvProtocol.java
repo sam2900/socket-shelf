@@ -19,7 +19,10 @@ final class KvProtocol {
     static final String BACKEND_UNAVAILABLE = "ERR backend_unavailable";
     static final String READ_UNAVAILABLE = "ERR read_unavailable";
     static final String WRITE_UNAVAILABLE = "ERR write_unavailable";
+    static final String NO_MAJORITY = "ERR no_majority";
+    static final String SYNC_FAILED = "ERR sync_failed";
     static final Command PING = new Command(Operation.PING, null, null, "PING");
+    static final Command INFO = new Command(Operation.INFO, null, null, "INFO");
 
     private KvProtocol() {
     }
@@ -43,7 +46,7 @@ final class KvProtocol {
         }
     }
 
-    private static Command parse(String line) {
+    static Command parse(String line) {
         String commandLine = line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
         String[] fields = commandLine.split(" ", 3);
         Operation operation = switch (fields[0]) {
@@ -51,6 +54,10 @@ final class KvProtocol {
             case "GET" -> Operation.GET;
             case "DEL" -> Operation.DEL;
             case "PING" -> Operation.PING;
+            case "INFO" -> Operation.INFO;
+            case "DUMP" -> Operation.DUMP;
+            case "SYNC" -> Operation.SYNC;
+            case "CORRUPT" -> Operation.CORRUPT;
             default -> null;
         };
         if (operation == null || fields.length != operation.fieldCount
@@ -68,7 +75,7 @@ final class KvProtocol {
     }
 
     enum Operation {
-        SET(3), GET(2), DEL(2), PING(1);
+        SET(3), GET(2), DEL(2), PING(1), INFO(1), DUMP(1), SYNC(2), CORRUPT(3);
 
         private final int fieldCount;
 
